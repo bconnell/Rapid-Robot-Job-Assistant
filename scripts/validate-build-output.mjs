@@ -1,7 +1,23 @@
 /* global console, process */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+export const PACKAGED_DOCS = Object.freeze([
+  'application-workflow.md',
+  'privacy-model.md',
+  'browser-compatibility.md',
+  'local-development.md'
+]);
+
+export function validatePackagedDocNames(names) {
+  if (
+    names.length !== PACKAGED_DOCS.length ||
+    PACKAGED_DOCS.some((doc) => !names.includes(doc))
+  ) {
+    throw new Error('Packaged docs must match the explicit end-user allowlist.');
+  }
+}
 
 export function validateContentScriptText(contentScript) {
   if (/^\s*import\s/m.test(contentScript)) {
@@ -33,17 +49,11 @@ export function validateBuildOutput(root = 'dist') {
     throw new Error('Build output must not duplicate third-party notices in dist/content.');
   }
 
-  for (const doc of [
-    'application-workflow.md',
-    'privacy-model.md',
-    'browser-compatibility.md',
-    'local-development.md'
-  ]) {
-    const docPath = resolve(root, 'docs', doc);
-    if (!existsSync(docPath)) {
-      throw new Error(`Build output is missing the packaged docs page ${docPath}.`);
-    }
+  const docsEntries = readdirSync(resolve(root, 'docs'), { withFileTypes: true });
+  if (docsEntries.some((entry) => !entry.isFile())) {
+    throw new Error('Packaged docs must contain regular files only.');
   }
+  validatePackagedDocNames(docsEntries.map((entry) => entry.name));
 
   for (const page of pages) {
     const htmlPath = resolve(root, `${page}/${page}.html`);
@@ -72,7 +82,7 @@ export function validateBuildOutput(root = 'dist') {
   validateContentScriptText(readFileSync(contentScriptPath, 'utf8'));
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   validateBuildOutput();
   console.log('Build output includes deterministic shared styles and a standalone content script.');
 }

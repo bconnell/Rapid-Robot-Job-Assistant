@@ -1,7 +1,8 @@
-import { copyFileSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { copyFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
+import { PACKAGED_DOCS } from './scripts/validate-build-output.mjs';
 
 function copyManifest(): Plugin {
   return {
@@ -43,22 +44,13 @@ function copyDocs(): Plugin {
   return {
     name: 'copy-docs',
     writeBundle() {
-      copyDirectory(resolve('docs'), resolve('dist/docs'));
+      const target = resolve('dist/docs');
+      mkdirSync(target, { recursive: true });
+      for (const doc of PACKAGED_DOCS) {
+        copyFileSync(resolve('docs', doc), resolve(target, doc));
+      }
     }
   };
-}
-
-function copyDirectory(source: string, target: string): void {
-  mkdirSync(target, { recursive: true });
-  for (const entry of readdirSync(source)) {
-    const sourcePath = resolve(source, entry);
-    const targetPath = resolve(target, entry);
-    if (statSync(sourcePath).isDirectory()) {
-      copyDirectory(sourcePath, targetPath);
-    } else {
-      copyFileSync(sourcePath, targetPath);
-    }
-  }
 }
 
 export default defineConfig({

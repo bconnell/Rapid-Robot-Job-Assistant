@@ -120,4 +120,30 @@ describe('in-page assistant recursive integrity', () => {
     await flushAsyncWork();
     expect(messages.some((message) => message.command === 'SAVE_APPLICATION_SESSION')).toBe(false);
   });
+
+  it('does not fill or retain the assistant when browser authority is denied', async () => {
+    document.body.innerHTML =
+      '<main><h1>Application</h1><form><label for="email">Email</label><input id="email" type="email" autocomplete="email" /></form></main>';
+    await openInPageAssistant();
+    const shadow = getAssistantShadow();
+    shadow?.querySelector<HTMLButtonElement>('[data-action="analyze-fields"]')?.click();
+    await flushAsyncWork();
+    shadow?.querySelector<HTMLButtonElement>('[data-action="approve-safe"]')?.click();
+    await flushAsyncWork();
+    expect(shadow?.querySelector<HTMLButtonElement>('[data-action="fill"]')?.disabled).toBe(false);
+
+    const sendMessage = vi.mocked(chrome.runtime.sendMessage);
+    sendMessage.mockResolvedValueOnce({ ok: false, reason: 'host-access-denied' });
+    const savesBefore = messages.filter(
+      (message) => message.command === 'SAVE_APPLICATION_SESSION'
+    ).length;
+    shadow?.querySelector<HTMLButtonElement>('[data-action="fill"]')?.click();
+    await flushAsyncWork();
+
+    expect(document.querySelector<HTMLInputElement>('#email')?.value).toBe('');
+    expect(document.getElementById('rapid-robot-job-assistant-root')).toBeNull();
+    expect(messages.filter((message) => message.command === 'SAVE_APPLICATION_SESSION')).toHaveLength(
+      savesBefore
+    );
+  });
 });

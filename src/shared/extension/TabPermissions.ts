@@ -32,6 +32,7 @@ export function buildOriginPattern(url: string): string | undefined {
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+    if (parsed.username || parsed.password) return undefined;
     return `${parsed.origin}/*`;
   } catch {
     return undefined;
@@ -54,7 +55,8 @@ export function isRestrictedUrl(url: string): boolean {
 export function isSupportedWebUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      !parsed.username && !parsed.password;
   } catch {
     return false;
   }

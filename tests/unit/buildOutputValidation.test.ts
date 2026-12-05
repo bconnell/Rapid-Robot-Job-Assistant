@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { validateContentScriptText } from '../../scripts/validate-build-output.mjs';
+import {
+  PACKAGED_DOCS,
+  validateContentScriptText,
+  validatePackagedDocNames
+} from '../../scripts/validate-build-output.mjs';
 
 describe('extension HTML stylesheet links', () => {
   it('keeps all extension pages linked to the deterministic shared stylesheet', () => {
@@ -31,5 +35,18 @@ describe('content script build validation', () => {
     expect(() =>
       validateContentScriptText('(() => { const chunk = "../assets/Validation.js"; })();')
     ).toThrow(/asset chunks/);
+  });
+});
+
+describe('packaged documentation boundary', () => {
+  it('allows exactly the four end-user documents', () => {
+    expect(() => validatePackagedDocNames([...PACKAGED_DOCS])).not.toThrow();
+  });
+
+  it('rejects unapproved files and incomplete doc sets', () => {
+    expect(() => validatePackagedDocNames([...PACKAGED_DOCS, 'private-notes.md'])).toThrow(
+      /allowlist/
+    );
+    expect(() => validatePackagedDocNames(PACKAGED_DOCS.slice(1))).toThrow(/allowlist/);
   });
 });
