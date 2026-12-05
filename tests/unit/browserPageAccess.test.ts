@@ -32,17 +32,18 @@ describe('fresh browser page authority', () => {
       .mockResolvedValueOnce([{ frameId: 1, result: url }])
       .mockResolvedValueOnce([{ frameId: 0, result: 'https://other.example.test/apply' }]);
     vi.stubGlobal('chrome', { scripting: { executeScript } });
-    expect(await verifyBrowserPageAccess(2, url)).toMatchObject({ ok: false, reason: 'tab-changed' });
-    expect(await verifyBrowserPageAccess(2, url)).toMatchObject({ ok: false, reason: 'tab-changed' });
+    const changed = { ok: false, reason: 'tab-changed' };
+    expect(await verifyBrowserPageAccess(2, url)).toMatchObject(changed);
+    expect(await verifyBrowserPageAccess(2, url)).toMatchObject(changed);
   });
 
   it('never executes a probe for a restricted or credential-bearing URL', async () => {
     const executeScript = vi.fn();
     vi.stubGlobal('chrome', { scripting: { executeScript } });
-    expect(await verifyBrowserPageAccess(2, 'chrome://extensions')).toMatchObject({ ok: false });
-    expect(await verifyBrowserPageAccess(2, 'https://user:pass@example.test/')).toMatchObject({
-      ok: false
-    });
+    const restricted = await verifyBrowserPageAccess(2, 'chrome://extensions');
+    const credentials = await verifyBrowserPageAccess(2, 'https://user:pass@example.test/');
+    expect(restricted.ok).toBe(false);
+    expect(credentials.ok).toBe(false);
     expect(executeScript).not.toHaveBeenCalled();
   });
 });

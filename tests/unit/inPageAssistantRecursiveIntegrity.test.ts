@@ -134,16 +134,13 @@ describe('in-page assistant recursive integrity', () => {
 
     const sendMessage = vi.mocked(chrome.runtime.sendMessage);
     sendMessage.mockResolvedValueOnce({ ok: false, reason: 'host-access-denied' });
-    const savesBefore = messages.filter(
-      (message) => message.command === 'SAVE_APPLICATION_SESSION'
-    ).length;
+    const savesBefore = messages.filter((m) => m.command === 'SAVE_APPLICATION_SESSION').length;
     shadow?.querySelector<HTMLButtonElement>('[data-action="fill"]')?.click();
     await flushAsyncWork();
 
     expect(document.querySelector<HTMLInputElement>('#email')?.value).toBe('');
     expect(document.getElementById('rapid-robot-job-assistant-root')).toBeNull();
-    expect(messages.filter((message) => message.command === 'SAVE_APPLICATION_SESSION')).toHaveLength(
-      savesBefore
-    );
+    const savesAfter = messages.filter((m) => m.command === 'SAVE_APPLICATION_SESSION').length;
+    expect(savesAfter).toBe(savesBefore);
   });
 });

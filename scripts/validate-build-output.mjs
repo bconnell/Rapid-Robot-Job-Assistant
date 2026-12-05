@@ -11,10 +11,8 @@ export const PACKAGED_DOCS = Object.freeze([
 ]);
 
 export function validatePackagedDocNames(names) {
-  if (
-    names.length !== PACKAGED_DOCS.length ||
-    PACKAGED_DOCS.some((doc) => !names.includes(doc))
-  ) {
+  const complete = PACKAGED_DOCS.every((doc) => names.includes(doc));
+  if (!complete || names.length !== PACKAGED_DOCS.length) {
     throw new Error('Packaged docs must match the explicit end-user allowlist.');
   }
 }
