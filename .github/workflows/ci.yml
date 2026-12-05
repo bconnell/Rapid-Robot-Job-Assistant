@@ -26,6 +26,14 @@ jobs:
           node-version: 24
           cache: npm
 
+      # Temporary dependency-resolution evidence; remove before merging.
+      - name: Resolve patched dependency candidate
+        if: github.event_name == 'pull_request' && github.head_ref == 'work/permission-package-acceptance-20261205'
+        run: |
+          npm pkg set overrides.cross-spawn=7.1.1 overrides.minimatch=11.0.8 overrides.ws=8.23.0
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          git diff -- package.json package-lock.json
+
       - name: Install
         run: npm ci
 
