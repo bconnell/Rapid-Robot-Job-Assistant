@@ -45,6 +45,7 @@ import {
   preflightTab,
   type TabCapabilityResult
 } from '../shared/extension/TabPermissions';
+import { verifyBrowserPageAccess } from '../shared/extension/BrowserPageAccess';
 import { Logger } from '../shared/utils/Logger';
 import {
   isValidApplicationSessionRecord,
@@ -80,6 +81,40 @@ async function handleMessage(
   message: BackgroundMessage,
   sender: chrome.runtime.MessageSender
 ): Promise<ExtensionCommandResult> {
+  if (message.command === 'CHECK_CURRENT_PAGE_ACCESS') {
+    const pageUrl = typeof message.payload === 'string' ? message.payload : '';
+    if (
+      !sender.tab ||
+      typeof sender.tab.id !== 'number' ||
+      sender.frameId !== 0 ||
+      !sender.url ||
+      !isSamePageUrl(pageUrl, sender.url)
+    ) {
+      return { ok: false, userMessage: 'The originating page is not available for analysis.' };
+    }
+    return verifyBrowserPageAccess(sender.tab.id, pageUrl);
+  }
+
+  // Profile and session operations originating from a web content script
+  // must not rely on an old grant. Extension-owned views use their own storage scope.
+  if (
+    sender.tab &&
+    !sender.url?.startsWith(chrome.runtime.getURL('')) &&
+    [
+      'GET_ACTIVE_PROFILE',
+      'GET_RECENT_SESSION_FOR_PAGE',
+      'SAVE_ANALYZED_JOB',
+      'SAVE_APPLICATION_SESSION',
+      'SAVE_APPLICATION_NOTES'
+    ].includes(message.command)
+  ) {
+    if (typeof sender.tab.id !== 'number' || sender.frameId !== 0 || !sender.url) {
+      return { ok: false, userMessage: 'The originating page is not available.' };
+    }
+    const access = await verifyBrowserPageAccess(sender.tab.id, sender.url);
+    if (!access.ok) return access;
+  }
+
   if (message.command === 'OPEN_ASSISTANT') {
     const result = await openAssistant();
     return {
@@ -625,6 +660,8 @@ async function ensureContentScriptReady(
 ): Promise<ExtensionCommandResult> {
   if (!capability.tabId) return commandFailureFromCapability(capability);
   const tabId = capability.tabId;
+  const access = await verifyBrowserPageAccess(tabId, capability.url ?? '');
+  if (!access.ok) return access;
 
   const initialTab = { id: tabId, url: capability.url };
   const existingPing = await pingContentScript(tabId);

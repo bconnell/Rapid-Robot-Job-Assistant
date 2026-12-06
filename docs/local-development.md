@@ -3,7 +3,7 @@
 ## Install
 
 ```bash
-npm install
+npm ci
 ```
 
 ## Build
@@ -92,3 +92,5 @@ When testing UI changes, close stale assistant tabs, run `npm run build`, reload
 Chrome is the primary target for this build. If Brave is available, test with Shields in their normal state and confirm the extension only shows guidance when forms or iframes are missing. If Edge or another Chromium browser is available, confirm the in-page assistant works without relying on side panel support.
 
 The build must keep `dist/content/pageAnalyzer.js` standalone. `npm run build` runs the validator that catches top-level imports or asset chunk references in the injected content script.
+
+The packaged documentation contains only the four files linked from Options. Internal project documents are not copied into the distribution. Build-output validation rejects extra or missing document files and nonregular entries. Run the complete local gate and inspect the actual dist before release.

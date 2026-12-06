@@ -450,13 +450,23 @@ async function runBusy(
   state.busy = true;
   render(shadow, state);
   try {
+    const pageUrl = document.location.href;
+    const access = await safeSendBackgroundMessage({
+      command: 'CHECK_CURRENT_PAGE_ACCESS',
+      payload: pageUrl
+    });
+    if (activeState !== state || activeShadow !== shadow) return;
+    if (!access.ok || !isSamePageUrl(pageUrl, document.location.href)) {
+      closeInPageAssistant();
+      return;
+    }
     await action();
   } catch {
     state.status = 'The action could not finish. Reload the page and try again.';
     state.warnings = ['No automatic retry was performed.'];
   } finally {
     state.busy = false;
-    render(shadow, state);
+    if (activeState === state && activeShadow === shadow) render(shadow, state);
   }
 }
 
