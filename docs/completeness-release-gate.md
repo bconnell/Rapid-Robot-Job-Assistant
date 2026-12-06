@@ -78,3 +78,5 @@ The earlier browser and test evidence does not certify a changed permission or p
 ### December 5 dependency remediation
 
 Run 47553207003 resolved patched cross-spawn 7.1.1, minimatch 11.0.8, ws 8.23.0 and their required nonrecursive-glob-match 1.1.0. All 241 tests and build/type/lint/format gates passed, with no high or critical npm advisories; ten low-severity findings remained. The exact resolver-generated manifest and lockfile Git blob identities were checked against the run diff before committing. The temporary resolver diagnostic is removed. Re-run the complete gate from the committed lockfile; native browser acceptance remains separate.
+
+Vendor advisory GHSA-p4f5-76q4-ffq7 (CVE-2026-140097, published 2026-11-10) separately identified Vite through 7.3.7 as affected when the development server is network-exposed. The candidate pins Vite 7.3.8. Run 47595247215 resolved the registry lock and passed the build, tests, typecheck, lint, format and high-severity npm gate. The generated manifest and lockfile blob hashes matched the recorded Git diff. Validate the committed lock again; do not infer complete vendor-advisory coverage from npm audit alone.

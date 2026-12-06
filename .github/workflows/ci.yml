@@ -26,14 +26,6 @@ jobs:
           node-version: 24
           cache: npm
 
-      # Temporary branch-scoped resolution of vendor security release.
-      - name: Resolve Vite security patch
-        if: github.event_name == 'pull_request' && github.head_ref == 'work/permission-package-acceptance-20261205'
-        run: |
-          npm pkg set devDependencies.vite=7.3.8
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          git diff -- package.json package-lock.json
-
       - name: Install
         run: npm ci
 
