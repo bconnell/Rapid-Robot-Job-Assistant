@@ -33,7 +33,7 @@
     "eslint-plugin-react-hooks": "^5.2.0",
     "fake-indexeddb": "^6.2.5",
     "globals": "^16.3.0",
-    "jsdom": "^26.1.0",
+    "jsdom": "27.0.1",
     "prettier": "^3.6.2",
     "typescript": "^5.9.2",
     "typescript-eslint": "^8.41.0",
@@ -41,8 +41,11 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
-    "minimatch": "11.0.8",
+    "minimatch": "11.0.10",
     "cross-spawn": "7.1.1",
-    "ws": "8.23.0"
+    "ws": "8.23.0",
+    "parse5": "8.1.1",
+    "semver@6.x": "6.3.2",
+    "semver@7.x": "7.8.6"
   }
 }

@@ -47,6 +47,39 @@ function preview(selector: string, value: string, inputType = 'text'): FillPrevi
 }
 
 describe('form filler', () => {
+  it('stops the remaining approved fields when the page adds a verification challenge', () => {
+    document.body.innerHTML = '<input id="first" /><input id="second" />';
+    const first = document.querySelector<HTMLInputElement>('#first')!;
+    const second = document.querySelector<HTMLInputElement>('#second')!;
+    const items = [preview('#first', 'Alex'), preview('#second', 'Morgan')];
+    first.addEventListener('change', () => {
+      const challenge = document.createElement('div');
+      challenge.className = 'g-recaptcha';
+      document.body.append(challenge);
+    });
+    const results = fillApprovedFields(items, document);
+    expect(first.value).toBe('Alex');
+    expect(second.value).toBe('');
+    expect(results.map((result) => result.ok)).toEqual([true, false]);
+    expect(results[1].message).toContain('verification');
+  });
+  it('stops before another field when the current page URL changes', () => {
+    document.body.innerHTML = '<input id="first" /><input id="second" />';
+    const first = document.querySelector<HTMLInputElement>('#first')!;
+    const second = document.querySelector<HTMLInputElement>('#second')!;
+    const items = [preview('#first', 'Alex'), preview('#second', 'Morgan')];
+    const oldUrl = document.location.href;
+    first.addEventListener('change', () => history.pushState(null, '', '#changed'));
+    try {
+      const results = fillApprovedFields(items, document);
+      expect(first.value).toBe('Alex');
+      expect(second.value).toBe('');
+      expect(results.map((result) => result.ok)).toEqual([true, false]);
+    } finally {
+      history.replaceState(null, '', oldUrl);
+    }
+  });
+
   it('updates text inputs with native setter events', () => {
     document.body.innerHTML = '<input id="name" />';
     const input = document.querySelector<HTMLInputElement>('#name')!;
@@ -90,6 +123,21 @@ describe('form filler', () => {
     expect(result.ok).toBe(true);
     expect(document.querySelector<HTMLInputElement>('#no')?.checked).toBe(true);
     expect(document.querySelector<HTMLInputElement>('#yes')?.checked).toBe(false);
+  });
+
+  it('stops a checkbox group if an earlier change relabels a later option', () => {
+    document.body.innerHTML = `<label><input id="remote" type="checkbox" name="location" value="remote"> Remote</label>
+      <label id="later"><input id="hybrid" type="checkbox" name="location" value="hybrid"> Hybrid</label>`;
+    const item = preview('input[name="location"]', 'Remote, Hybrid', 'checkbox');
+    const first = document.querySelector<HTMLInputElement>('#remote')!;
+    const later = document.querySelector<HTMLInputElement>('#hybrid')!;
+    first.addEventListener('change', () => {
+      document.querySelector('#later')!.lastChild!.textContent = ' Different option';
+    });
+    const [result] = fillApprovedFields([item], document);
+    expect(first.checked).toBe(true);
+    expect(later.checked).toBe(false);
+    expect(result.ok).toBe(false);
   });
 
   it('fills checkbox groups only when options match', () => {

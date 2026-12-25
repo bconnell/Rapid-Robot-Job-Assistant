@@ -37,15 +37,28 @@ describe('job page extraction resource limits', () => {
   });
 
   it('caps selector traversal on a large page with no matching job metadata', () => {
-    document.body.innerHTML = '<div></div>'.repeat(20_000);
+    // Preserve the 20,000-node challenge without timing the HTML parser.
+    const fragment = document.createDocumentFragment();
+    for (let i = 0; i < 20_000; i += 1) fragment.append(document.createElement('div'));
+    document.body.replaceChildren(fragment);
+    expect(document.body.childElementCount).toBe(20_000);
     const matches = vi.spyOn(Element.prototype, 'matches');
+    const original = TreeWalker.prototype.nextNode;
+    let visited = 0;
+    TreeWalker.prototype.nextNode = function () {
+      visited += 1;
+      return original.call(this);
+    };
 
     try {
       extractJobPostingFromDocument(document);
 
       expect(matches.mock.calls.length).toBeLessThan(250_000);
+      expect(visited).toBeLessThan(250_000);
     } finally {
       matches.mockRestore();
+      TreeWalker.prototype.nextNode = original;
+      document.body.replaceChildren();
     }
-  });
+  }, 60_000);
 });

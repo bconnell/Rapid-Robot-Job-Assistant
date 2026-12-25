@@ -68,6 +68,23 @@ describe('form detector', () => {
     expect(detectApplicationIframeWarnings(document)[0]).toContain('iframe');
   });
 
+  it('rebuilds the ID uniqueness snapshot after a duplicate is introduced', () => {
+    document.body.innerHTML = '<input id="unique-id">';
+    expect(detectFormFields(document)[0]).toMatchObject({
+      selector: '#unique-id',
+      stableSelector: true
+    });
+    const duplicate = document.createElement('span');
+    duplicate.id = 'unique-id';
+    document.body.append(duplicate);
+    expect(detectFormFields(document)[0].stableSelector).toBe(false);
+    duplicate.remove();
+    expect(detectFormFields(document)[0]).toMatchObject({
+      selector: '#unique-id',
+      stableSelector: true
+    });
+  });
+
   it('marks duplicate weak selectors as unstable instead of pretending they are safe', () => {
     document.body.innerHTML = `
       <form>
@@ -131,6 +148,7 @@ describe('form detector', () => {
     }
 
     document.body.replaceChildren(container);
+    const matches = vi.spyOn(Element.prototype, 'matches');
     const cloneNode = vi.spyOn(HTMLElement.prototype, 'cloneNode');
     const querySelectorAll = vi.spyOn(Document.prototype, 'querySelectorAll');
 
@@ -141,11 +159,13 @@ describe('form detector', () => {
       expect(fields.truncated).toBe(true);
       expect(cloneNode).not.toHaveBeenCalled();
       expect(querySelectorAll).not.toHaveBeenCalled();
+      expect(matches.mock.calls.length).toBeLessThan(20_000);
     } finally {
       cloneNode.mockRestore();
       querySelectorAll.mockRestore();
+      matches.mockRestore();
     }
-  });
+  }, 60_000);
 
   it('reports truncation after a fixed DOM scan budget even when no fields match', () => {
     const container = document.createElement('div');

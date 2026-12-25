@@ -1,5 +1,5 @@
 import type { ExtensionCommandResult } from './ExtensionMessaging';
-import { isSamePageUrl, normalizePageUrl } from './PageCommandIntegrity';
+import { isSamePageUrl, isValidPageIdentity, normalizePageUrl } from './PageCommandIntegrity';
 import { classifyInjectionFailure, isRestrictedUrl } from './TabPermissions';
 
 /** Ask Chromium to authorize a harmless, top-frame-only probe now.
@@ -7,7 +7,8 @@ import { classifyInjectionFailure, isRestrictedUrl } from './TabPermissions';
  */
 export async function verifyBrowserPageAccess(
   tabId: number,
-  expectedUrl: string
+  expectedUrl: string,
+  expectedDocumentId?: string
 ): Promise<ExtensionCommandResult> {
   if (
     !Number.isInteger(tabId) ||
@@ -31,6 +32,8 @@ export async function verifyBrowserPageAccess(
       results.length !== 1 ||
       result?.frameId !== 0 ||
       typeof result.result !== 'string' ||
+      !isValidPageIdentity(result.documentId) ||
+      (expectedDocumentId !== undefined && result.documentId !== expectedDocumentId) ||
       !isSamePageUrl(expectedUrl, result.result)
     ) {
       return {
@@ -39,7 +42,7 @@ export async function verifyBrowserPageAccess(
         reason: 'tab-changed'
       };
     }
-    return { ok: true };
+    return { ok: true, documentId: result.documentId };
   } catch (error) {
     const classified = classifyInjectionFailure(error);
     return {

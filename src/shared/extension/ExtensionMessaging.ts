@@ -31,6 +31,7 @@ export interface ExtensionCommandResult<T = unknown> {
   needsPermission?: boolean;
   originPattern?: string;
   tabUrl?: string;
+  documentId?: string;
   reason?: string;
 }
 

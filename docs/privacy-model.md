@@ -112,7 +112,7 @@ Clearing all local data also clears the remembered target page. Clearing profile
 
 ## Target-Bound Commands And Import Limits
 
-Fill requests carry the exact HTTP or HTTPS application URL used during field analysis. The service worker and content script recheck that URL before filling, and stale approvals are cleared when the page changes.
+Side-panel fill requests carry the exact HTTP or HTTPS application URL, the browser-reported top-level document ID, and a single-use analysis identifier. The worker targets that document and rechecks browser permission and identity before and after dispatch; the content script independently verifies access and consumes the analysis identifier before writing. Identifiers are not saved in session history. A same-URL reload or a reused analysis requires fresh review. If an input event changes the page URL or reveals a manual verification challenge, the remaining approved writes stop; inspect any partial results before reanalysis.
 
 Pasted resume text, `.docx` files, and JSON import previews have explicit size limits. Imported records are checked by collection, identifier, URL, field-preview shape, fill-result shape, and truthful session status before they can be presented as valid.
 

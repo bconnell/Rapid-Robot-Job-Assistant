@@ -16,10 +16,11 @@ let nextDomIdentity = 1;
 
 export type DetectedFormFields = FormFieldCandidate[] & { truncated: boolean };
 
-type ClassificationTextStatus = { complete: boolean };
+type ClassificationTextStatus = { complete: boolean; analysis?: AnalysisIds };
 
 export function detectFormFields(doc: Document = document): DetectedFormFields {
   const candidates = Object.assign([] as FormFieldCandidate[], { truncated: false });
+  const analysis = indexAnalysisIds(doc);
   const nativeScan = scanElements(doc, nativeFieldSelector, maxDetectedCandidates);
   const groupedNames = new Set<string>();
   const formScopeIds = new WeakMap<HTMLFormElement, number>();
@@ -32,19 +33,19 @@ export function detectFormFields(doc: Document = document): DetectedFormFields {
     }
     if (isIgnoredInput(element)) continue;
     if (element instanceof HTMLInputElement && ['radio', 'checkbox'].includes(element.type)) {
-      const groupKey = `${element.type}:${getFormScopeKey(element, formScopeIds, () => nextFormScopeId++)}:${element.name || buildSelector(element, doc).selector}`;
+      const groupKey = `${element.type}:${getFormScopeKey(element, formScopeIds, () => nextFormScopeId++)}:${element.name || buildSelector(element, doc, analysis).selector}`;
       if (groupedNames.has(groupKey)) continue;
       groupedNames.add(groupKey);
-      candidates.push(toGroupedCandidate(element, doc));
+      candidates.push(toGroupedCandidate(element, doc, analysis));
       continue;
     }
-    candidates.push(toNativeCandidate(element, doc));
+    candidates.push(toNativeCandidate(element, doc, analysis));
   }
   candidates.truncated ||= nativeScan.truncated || candidates.length >= maxDetectedCandidates;
 
   const widgetResult = nativeScan.truncated
     ? { fields: [], truncated: false }
-    : detectAriaWidgets(doc, maxDetectedCandidates - candidates.length);
+    : detectAriaWidgets(doc, maxDetectedCandidates - candidates.length, analysis);
   candidates.push(...widgetResult.fields);
   candidates.truncated ||= widgetResult.truncated || candidates.length >= maxDetectedCandidates;
   return candidates;
@@ -98,13 +99,19 @@ export function detectCurrentFormFieldCandidate(
   return toNativeCandidate(element, doc);
 }
 
-function toNativeCandidate(element: HTMLElement, doc: Document): FormFieldCandidate {
+function toNativeCandidate(
+  element: HTMLElement,
+  doc: Document,
+  analysis?: AnalysisIds
+): FormFieldCandidate {
   const input = element as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
-  const selectorInfo = buildSelector(input, doc);
+  const selectorInfo = buildSelector(input, doc, analysis);
   const inputType = input instanceof HTMLInputElement ? input.type : undefined;
-  const textStatus: ClassificationTextStatus = { complete: true };
+  const textStatus: ClassificationTextStatus = { complete: true, analysis };
   const fieldsetLegend = findFieldsetLegend(input, textStatus);
   const optionSnapshot = collectNativeOptions(input, textStatus);
+  const labelText = findLabelText(input, doc, textStatus);
+  const nearbyText = findNearbyText(input, textStatus);
 
   return {
     selector: selectorInfo.selector,
@@ -113,7 +120,7 @@ function toNativeCandidate(element: HTMLElement, doc: Document): FormFieldCandid
     domIdentity: getDomIdentity(input),
     inputType,
     tagName: input.tagName.toLowerCase(),
-    labelText: findLabelText(input, doc, textStatus),
+    labelText,
     ariaLabel: input.getAttribute('aria-label') || undefined,
     ariaDescribedBy: getReferencedText(input, 'aria-describedby', doc, textStatus),
     ariaLabelledBy: getReferencedText(input, 'aria-labelledby', doc, textStatus),
@@ -122,7 +129,7 @@ function toNativeCandidate(element: HTMLElement, doc: Document): FormFieldCandid
     id: input.id || undefined,
     autocomplete: input.getAttribute('autocomplete') || undefined,
     dataTestId: getDataTestId(input),
-    nearbyText: findNearbyText(input, textStatus),
+    nearbyText,
     sectionHeading: findSectionHeading(input, textStatus),
     groupLabel: fieldsetLegend,
     fieldsetLegend,
@@ -130,8 +137,8 @@ function toNativeCandidate(element: HTMLElement, doc: Document): FormFieldCandid
     optionValues: optionSnapshot.values,
     optionCount: optionSnapshot.count,
     optionListComplete: optionSnapshot.complete,
-    required: isRequired(input, textStatus),
-    visible: isVisible(input),
+    required: isRequiredFromText(input, labelText, nearbyText),
+    visible: isVisible(input, analysis),
     disabled: isDisabled(input),
     readOnly:
       input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement
@@ -153,8 +160,14 @@ function toNativeCandidate(element: HTMLElement, doc: Document): FormFieldCandid
   };
 }
 
-function toGroupedCandidate(input: HTMLInputElement, doc: Document): FormFieldCandidate {
-  const groupSelector = input.name ? buildGroupedSelector(input, doc) : buildSelector(input, doc);
+function toGroupedCandidate(
+  input: HTMLInputElement,
+  doc: Document,
+  analysis?: AnalysisIds
+): FormFieldCandidate {
+  const groupSelector = input.name
+    ? buildGroupedSelector(input, doc, analysis)
+    : buildSelector(input, doc, analysis);
   const scope: ParentNode = input.form ?? doc;
   let group: HTMLInputElement[] = [input];
   let groupMemberCount = 1;
@@ -170,7 +183,7 @@ function toGroupedCandidate(input: HTMLInputElement, doc: Document): FormFieldCa
     groupMemberCount = groupScan.truncated ? maxFieldOptions + 1 : group.length;
   }
   const selectorInfo = groupSelector;
-  const textStatus: ClassificationTextStatus = { complete: true };
+  const textStatus: ClassificationTextStatus = { complete: true, analysis };
   if (groupMemberCount > maxFieldOptions) textStatus.complete = false;
   const fieldsetLegend = findFieldsetLegend(input, textStatus);
   const groupLabel =
@@ -212,7 +225,7 @@ function toGroupedCandidate(input: HTMLInputElement, doc: Document): FormFieldCa
     groupMemberCount,
     groupMemberIdentities: group.map(getDomIdentity),
     required: group.some((item) => isRequired(item, textStatus)),
-    visible: group.some(isVisible),
+    visible: group.some((item) => isVisible(item, analysis)),
     disabled: group.every(isDisabled),
     readOnly: false,
     role: input.getAttribute('role') || undefined,
@@ -224,7 +237,8 @@ function toGroupedCandidate(input: HTMLInputElement, doc: Document): FormFieldCa
 
 function detectAriaWidgets(
   doc: Document,
-  limit: number
+  limit: number,
+  analysis: AnalysisIds
 ): { fields: FormFieldCandidate[]; truncated: boolean } {
   if (limit <= 0) return { fields: [], truncated: false };
   const fields: FormFieldCandidate[] = [];
@@ -237,10 +251,10 @@ function detectAriaWidgets(
   for (const element of widgetScan.elements) {
     if (fields.length >= limit) return { fields, truncated: true };
     if (element.matches(nativeFieldSelector)) continue;
-    const selectorInfo = buildSelector(element, doc);
+    const selectorInfo = buildSelector(element, doc, analysis);
     const role = element.getAttribute('role') || undefined;
     const customSelect = element.getAttribute('aria-haspopup') === 'listbox';
-    const textStatus: ClassificationTextStatus = { complete: true };
+    const textStatus: ClassificationTextStatus = { complete: true, analysis };
     const options = collectAriaOptions(element, textStatus);
     fields.push({
       selector: selectorInfo.selector,
@@ -260,7 +274,7 @@ function detectAriaWidgets(
       options,
       optionValues: options,
       required: element.getAttribute('aria-required') === 'true',
-      visible: isVisible(element),
+      visible: isVisible(element, analysis),
       disabled: element.getAttribute('aria-disabled') === 'true',
       readOnly: false,
       role,
@@ -344,7 +358,11 @@ function findLabelText(
   textStatus?: ClassificationTextStatus
 ): string | undefined {
   const id = input.id;
-  const explicit = id ? doc.querySelector(`label[for="${escapeCss(id)}"]`) : undefined;
+  const explicit = id
+    ? textStatus?.analysis?.complete
+      ? textStatus.analysis.labels.get(id)
+      : doc.querySelector(`label[for="${escapeCss(id)}"]`)
+    : undefined;
   const wrapping = input.closest('label');
   const labelledBy = getReferencedText(input, 'aria-labelledby', doc, textStatus);
   const containerLabel = input
@@ -424,9 +442,16 @@ function findSectionHeading(
   textStatus: ClassificationTextStatus
 ): string | undefined {
   const container = input.closest('fieldset, section, form, div');
-  const heading = container?.querySelector(
-    ':scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > legend'
-  );
+  let heading: Element | null | undefined;
+  const cached = container && textStatus.analysis?.headings;
+  if (container && cached?.has(container)) {
+    heading = cached.get(container);
+  } else {
+    heading = container?.querySelector(
+      ':scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > legend'
+    );
+    if (container && cached) cached.set(container, heading ?? null);
+  }
   return boundedTextContent(heading, maxFieldTextLength, textStatus) || undefined;
 }
 
@@ -494,6 +519,15 @@ function nextNodeWithinRoot(node: Node, root: Node, skipChildren: boolean): Node
   return current === root ? null : current.nextSibling;
 }
 
+function isRequiredFromText(input: HTMLElement, label?: string, nearby?: string): boolean {
+  return (
+    input.hasAttribute('required') ||
+    input.getAttribute('aria-required') === 'true' ||
+    /\*\s*$|required/i.test(label ?? '') ||
+    /\*\s*$|required/i.test(nearby ?? '')
+  );
+}
+
 function isRequired(input: HTMLElement, textStatus?: ClassificationTextStatus): boolean {
   return (
     input.hasAttribute('required') ||
@@ -511,22 +545,24 @@ function isDisabled(element: HTMLElement): boolean {
   );
 }
 
-function isVisible(element: HTMLElement): boolean {
+function isVisible(element: HTMLElement, analysis?: AnalysisIds): boolean {
   let current: HTMLElement | null = element;
   let depth = 0;
   while (current && depth < maxAncestorDepth) {
-    const style = current.ownerDocument.defaultView?.getComputedStyle(current);
-    if (
-      current.hasAttribute('hidden') ||
-      current.hasAttribute('inert') ||
-      current.getAttribute('aria-hidden') === 'true' ||
-      style?.display === 'none' ||
-      Number.parseFloat(style?.opacity ?? '1') <= 0 ||
-      style?.visibility === 'hidden' ||
-      style?.visibility === 'collapse'
-    ) {
-      return false;
+    let hidden = analysis?.hidden.get(current);
+    if (hidden === undefined) {
+      const style = current.ownerDocument.defaultView?.getComputedStyle(current);
+      hidden =
+        current.hasAttribute('hidden') ||
+        current.hasAttribute('inert') ||
+        current.getAttribute('aria-hidden') === 'true' ||
+        style?.display === 'none' ||
+        Number.parseFloat(style?.opacity ?? '1') <= 0 ||
+        style?.visibility === 'hidden' ||
+        style?.visibility === 'collapse';
+      analysis?.hidden.set(current, hidden);
     }
+    if (hidden) return false;
     current = current.parentElement;
     depth += 1;
   }
@@ -604,7 +640,46 @@ function scanElements(
   return { elements, truncated: node !== null };
 }
 
-function buildSelector(element: HTMLElement, doc: Document): { selector: string; stable: boolean } {
+type AnalysisIds = {
+  counts: Map<string, number>;
+  complete: boolean;
+  labels: Map<string, Element>;
+  headings: WeakMap<Element, Element | null>;
+  hidden: WeakMap<Element, boolean>;
+};
+
+// One synchronous, bounded analysis snapshot replaces repeated whole-document
+// identity scans. Never reuse it for fill-time revalidation or a later analysis.
+function indexAnalysisIds(doc: Document): AnalysisIds {
+  const counts = new Map<string, number>();
+  const labels = new Map<string, Element>();
+  const headings = new WeakMap<Element, Element | null>();
+  const hidden = new WeakMap<Element, boolean>();
+  const root = doc.documentElement;
+  if (!root || !doc.defaultView) return { counts, labels, headings, hidden, complete: false };
+  if (root.id) counts.set(root.id, 1);
+  const walker = doc.createTreeWalker(root, doc.defaultView.NodeFilter.SHOW_ELEMENT);
+  let node = walker.nextNode();
+  let visited = 0;
+  while (node && visited < maxScannedElements) {
+    const element = node as Element;
+    const id = element.id;
+    if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+    if (element.localName === 'label') {
+      const target = element.getAttribute('for');
+      if (target && !labels.has(target)) labels.set(target, element);
+    }
+    visited += 1;
+    node = walker.nextNode();
+  }
+  return { counts, labels, headings, hidden, complete: node === null };
+}
+
+function buildSelector(
+  element: HTMLElement,
+  doc: Document,
+  analysis?: AnalysisIds
+): { selector: string; stable: boolean } {
   const candidates = [
     element.id ? `#${escapeCss(element.id)}` : undefined,
     attrSelector(element, 'data-testid'),
@@ -622,6 +697,17 @@ function buildSelector(element: HTMLElement, doc: Document): { selector: string;
   ].filter(Boolean) as string[];
 
   for (const selector of candidates) {
+    if (analysis?.complete && selector.startsWith('#')) {
+      // Runtime selector matching remains authoritative: IDs may require CSS escaping.
+      if (analysis.counts.get(element.id) === 1) {
+        try {
+          if (element.matches(selector)) return { selector, stable: true };
+        } catch {
+          // Invalid selector; proceed to the remaining candidate strategies.
+        }
+      }
+      continue;
+    }
     const matches = scanElements(doc, selector, 1);
     if (matches.elements.length === 1 && !matches.truncated) {
       return { selector, stable: true };
@@ -633,7 +719,8 @@ function buildSelector(element: HTMLElement, doc: Document): { selector: string;
 
 function buildGroupedSelector(
   input: HTMLInputElement,
-  doc: Document
+  doc: Document,
+  analysis?: AnalysisIds
 ): { selector: string; stable: boolean } {
   const base = `input[type="${input.type}"][name="${escapeCss(input.name)}"]`;
   if (!input.form) {
@@ -644,7 +731,7 @@ function buildGroupedSelector(
     };
   }
 
-  const formSelector = buildSelector(input.form, doc);
+  const formSelector = buildSelector(input.form, doc, analysis);
   return {
     selector: `${formSelector.selector} ${base}`,
     stable: formSelector.stable

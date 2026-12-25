@@ -30,7 +30,7 @@ const descriptionSelectors = [
   'main'
 ];
 
-const removableContentSelector = [
+const removableContentTags = new Set([
   'form',
   'input',
   'textarea',
@@ -41,11 +41,16 @@ const removableContentSelector = [
   'style',
   'noscript',
   'nav',
-  'footer',
-  '[role="dialog"]',
-  '[aria-modal="true"]',
-  '#rapid-robot-job-assistant-root'
-].join(',');
+  'footer'
+]);
+function isRemovableContent(element: Element): boolean {
+  return (
+    removableContentTags.has(element.localName) ||
+    element.getAttribute('role') === 'dialog' ||
+    element.getAttribute('aria-modal') === 'true' ||
+    element.id === 'rapid-robot-job-assistant-root'
+  );
+}
 const maxDescriptionCandidates = 20;
 const maxDescriptionTextLength = 12_000;
 const maxDescriptionTextNodes = 20_000;
@@ -177,18 +182,39 @@ function scanElements(
   if (!nodeFilter || limit <= 0) return { elements: [], truncated: false };
 
   const walker = doc.createTreeWalker(doc.documentElement ?? doc, nodeFilter.SHOW_ELEMENT);
+  const matches = metadataMatcher(selector);
   const elements: HTMLElement[] = [];
   let node = walker.nextNode();
   let scannedElements = 0;
   while (node && scannedElements < maxScannedElements) {
     scannedElements += 1;
-    if ((node as Element).matches(selector)) {
+    if (matches(node as Element)) {
       elements.push(node as HTMLElement);
       if (elements.length > limit) return { elements: elements.slice(0, limit), truncated: true };
     }
     node = walker.nextNode();
   }
   return { elements, truncated: node !== null };
+}
+
+function metadataMatcher(selector: string): (element: Element) => boolean {
+  if (/^[a-z][a-z0-9-]*$/.test(selector)) return (element) => element.localName === selector;
+  const attr = /^\[([a-z-]+)([~*]?=)"([^"]+)"( i)?\]$/.exec(selector);
+  if (!attr) return (element) => element.matches(selector);
+  const [, name, op, raw, insensitive] = attr;
+  const fold = (value: string) =>
+    insensitive ? value.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : value;
+  const target = fold(raw);
+  return (element) => {
+    const value = element.getAttribute(name);
+    if (value === null) return false;
+    const candidate = fold(value);
+    return op === '*='
+      ? candidate.includes(target)
+      : op === '~='
+        ? candidate.split(/[\t\n\f\r ]+/).includes(target)
+        : candidate === target;
+  };
 }
 
 function boundedElementText(
@@ -215,7 +241,7 @@ function boundedElementText(
       removeNonContent &&
       node !== element &&
       node.nodeType === 1 &&
-      (node as Element).matches(removableContentSelector);
+      isRemovableContent(node as Element);
     node = nextNodeWithinRoot(node, element, skipChildren);
   }
 

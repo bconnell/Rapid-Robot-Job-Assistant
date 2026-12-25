@@ -29,6 +29,7 @@ import { createLocalTailoringSuggestions } from '../shared/ai/TailoringService';
 import {
   canSaveJobFromSender,
   isSamePageUrl,
+  isValidPageIdentity,
   normalizePageUrl
 } from '../shared/extension/PageCommandIntegrity';
 import { safeSendBackgroundMessage } from '../shared/extension/SafeBackgroundCommand';
@@ -83,6 +84,11 @@ export function SidePanelApp() {
   const sessionWriteChain = useRef<Promise<void>>(Promise.resolve());
   const loadSequence = useRef(0);
   const previewRef = useRef<FillPreviewItem[]>([]);
+  const analysisAuthority = useRef<{ documentId: string; analysisId: string } | undefined>(
+    undefined
+  );
+  const [fillBusy, setFillBusy] = useState(false);
+  const pageActionBusy = useRef(false);
 
   useEffect(() => {
     previewRef.current = preview;
@@ -130,6 +136,7 @@ export function SidePanelApp() {
       return;
     }
 
+    analysisAuthority.current = undefined;
     const restoredPreview = invalidateApprovals(existing.fieldPreview);
     setSession(existing);
     setJob(existing.job);
@@ -196,119 +203,145 @@ export function SidePanelApp() {
   }
 
   async function analyzeFields() {
-    const result = (await safeSendBackgroundMessage({
-      command: 'ANALYZE_APPLICATION_FIELDS'
-    })) as ExtensionCommandResult<{
-      pageUrl?: string;
-      mappings?: Parameters<typeof buildFillPreview>[0];
-      verification?: { detected?: boolean };
-      warnings?: string[];
-      iframeWarnings?: string[];
-      fieldCount?: number;
-      fillableCount?: number;
-      manualOnlyCount?: number;
-      sensitiveCount?: number;
-      unknownCount?: number;
-    }>;
-    if (!result.ok) {
-      await handleCommandFailure(result);
-      return;
-    }
-    const response = result.data ?? result.response;
-    if (!response?.pageUrl || !result.tabUrl || !isSamePageUrl(response.pageUrl, result.tabUrl)) {
-      clearSessionBoundState();
-      setStatus(
-        'The application page changed during field analysis. Analyze the current page again.'
-      );
-      return;
-    }
-    const detectedCount = response.mappings?.length ?? 0;
-    if (detectedCount === 0) {
-      clearSessionBoundState();
+    if (pageActionBusy.current) return;
+    pageActionBusy.current = true;
+    analysisAuthority.current = undefined;
+    try {
+      const result = (await safeSendBackgroundMessage({
+        command: 'ANALYZE_APPLICATION_FIELDS'
+      })) as ExtensionCommandResult<{
+        pageUrl?: string;
+        analysisId?: string;
+        mappings?: Parameters<typeof buildFillPreview>[0];
+        verification?: { detected?: boolean };
+        warnings?: string[];
+        iframeWarnings?: string[];
+        fieldCount?: number;
+        fillableCount?: number;
+        manualOnlyCount?: number;
+        sensitiveCount?: number;
+        unknownCount?: number;
+      }>;
+      if (!result.ok) {
+        await handleCommandFailure(result);
+        return;
+      }
+      const response = result.data ?? result.response;
+      if (
+        !response?.pageUrl ||
+        !result.tabUrl ||
+        !isSamePageUrl(response.pageUrl, result.tabUrl) ||
+        !isValidPageIdentity(response.analysisId) ||
+        !isValidPageIdentity(result.documentId)
+      ) {
+        clearSessionBoundState();
+        setStatus(
+          'The application page changed during field analysis. Analyze the current page again.'
+        );
+        return;
+      }
+      const detectedCount = response.mappings?.length ?? 0;
+      if (detectedCount === 0) {
+        clearSessionBoundState();
+        const shieldsGuidance = getBraveShieldsGuidance({
+          browserName: browser?.browserName ?? 'unknown',
+          fieldCount: 0,
+          iframeWarnings: response.iframeWarnings,
+          formDetectionFailed: true
+        });
+        setPageWarnings(
+          [
+            ...(response.warnings ?? []),
+            ...(response.iframeWarnings ?? []),
+            ...(shieldsGuidance ? [shieldsGuidance] : [])
+          ].filter((warning, index, all) => all.indexOf(warning) === index)
+        );
+        setStatus(shieldsGuidance ?? 'No fields were found. No empty session was created.');
+        return;
+      }
+      const nextPreview = buildFillPreview(response?.mappings ?? [], profile);
+      const nextWarnings = [
+        ...(response.warnings ?? []),
+        ...(response.iframeWarnings ?? [])
+      ].filter((warning, index, all) => all.indexOf(warning) === index);
       const shieldsGuidance = getBraveShieldsGuidance({
         browserName: browser?.browserName ?? 'unknown',
-        fieldCount: 0,
+        fieldCount: response.fieldCount ?? nextPreview.length,
         iframeWarnings: response.iframeWarnings,
-        formDetectionFailed: true
+        formDetectionFailed: (response.fieldCount ?? nextPreview.length) === 0
       });
-      setPageWarnings(
-        [
-          ...(response.warnings ?? []),
-          ...(response.iframeWarnings ?? []),
-          ...(shieldsGuidance ? [shieldsGuidance] : [])
-        ].filter((warning, index, all) => all.indexOf(warning) === index)
+      if (shieldsGuidance && !nextWarnings.includes(shieldsGuidance)) {
+        nextWarnings.push(shieldsGuidance);
+      }
+      const nextSummary = {
+        fieldCount: nextPreview.length,
+        fillableCount: nextPreview.filter((item) => item.fillable).length,
+        manualOnlyCount: nextPreview.filter((item) => item.status === 'manual-only').length,
+        sensitiveCount: nextPreview.filter((item) => item.sensitive).length,
+        unknownCount: nextPreview.filter((item) => item.kind === 'unknown').length
+      };
+      const pageUrl = normalizePageUrl(response.pageUrl);
+      if (!pageUrl) {
+        setStatus('The application page URL was invalid. No session was created.');
+        return;
+      }
+      const existing = await sessionRepo.findByPageUrl(pageUrl);
+      if (existing && !isValidApplicationSessionRecord(existing)) {
+        setStatus('The saved application session was invalid and was not overwritten.');
+        return;
+      }
+      const now = new Date().toISOString();
+      const nextSession: ApplicationSession = {
+        id: existing?.id ?? crypto.randomUUID(),
+        job,
+        jobPostingId: job?.id,
+        pageUrl,
+        startedAt: existing?.startedAt ?? now,
+        fieldPreview: nextPreview,
+        fillResults: [],
+        manualVerificationRequired: Boolean(response?.verification?.detected),
+        notes: existing?.notes ?? notes,
+        status: response?.verification?.detected ? 'manual-verification' : 'draft',
+        submittedByUser: false,
+        updatedAt: now
+      };
+      if (!(await queueSessionWrite(nextSession))) {
+        setStatus('The analyzed fields could not be saved locally.');
+        return;
+      }
+      analysisAuthority.current = {
+        documentId: result.documentId,
+        analysisId: response.analysisId
+      };
+      setSession(nextSession);
+      previewRef.current = nextPreview;
+      setPreview(nextPreview);
+      setFieldSummary(nextSummary);
+      setPageWarnings(nextWarnings);
+      setNotes(nextSession.notes);
+      setFillResults([]);
+      setVerification(
+        nextSession.manualVerificationRequired
+          ? 'Manual verification required.'
+          : 'No manual verification detected.'
       );
-      setStatus(shieldsGuidance ?? 'No fields were found. No empty session was created.');
-      return;
+      setStatus(
+        `${nextSummary.fieldCount} fields found. ${nextSummary.fillableCount} safe fill candidates. ${postActionMessage('fields-analyzed')}`
+      );
+    } finally {
+      pageActionBusy.current = false;
     }
-    const nextPreview = buildFillPreview(response?.mappings ?? [], profile);
-    const nextWarnings = [...(response.warnings ?? []), ...(response.iframeWarnings ?? [])].filter(
-      (warning, index, all) => all.indexOf(warning) === index
-    );
-    const shieldsGuidance = getBraveShieldsGuidance({
-      browserName: browser?.browserName ?? 'unknown',
-      fieldCount: response.fieldCount ?? nextPreview.length,
-      iframeWarnings: response.iframeWarnings,
-      formDetectionFailed: (response.fieldCount ?? nextPreview.length) === 0
-    });
-    if (shieldsGuidance && !nextWarnings.includes(shieldsGuidance)) {
-      nextWarnings.push(shieldsGuidance);
-    }
-    const nextSummary = {
-      fieldCount: nextPreview.length,
-      fillableCount: nextPreview.filter((item) => item.fillable).length,
-      manualOnlyCount: nextPreview.filter((item) => item.status === 'manual-only').length,
-      sensitiveCount: nextPreview.filter((item) => item.sensitive).length,
-      unknownCount: nextPreview.filter((item) => item.kind === 'unknown').length
-    };
-    const pageUrl = normalizePageUrl(response.pageUrl);
-    if (!pageUrl) {
-      setStatus('The application page URL was invalid. No session was created.');
-      return;
-    }
-    const existing = await sessionRepo.findByPageUrl(pageUrl);
-    if (existing && !isValidApplicationSessionRecord(existing)) {
-      setStatus('The saved application session was invalid and was not overwritten.');
-      return;
-    }
-    const now = new Date().toISOString();
-    const nextSession: ApplicationSession = {
-      id: existing?.id ?? crypto.randomUUID(),
-      job,
-      jobPostingId: job?.id,
-      pageUrl,
-      startedAt: existing?.startedAt ?? now,
-      fieldPreview: nextPreview,
-      fillResults: [],
-      manualVerificationRequired: Boolean(response?.verification?.detected),
-      notes: existing?.notes ?? notes,
-      status: response?.verification?.detected ? 'manual-verification' : 'draft',
-      submittedByUser: false,
-      updatedAt: now
-    };
-    if (!(await queueSessionWrite(nextSession))) {
-      setStatus('The analyzed fields could not be saved locally.');
-      return;
-    }
-    setSession(nextSession);
-    previewRef.current = nextPreview;
-    setPreview(nextPreview);
-    setFieldSummary(nextSummary);
-    setPageWarnings(nextWarnings);
-    setNotes(nextSession.notes);
-    setFillResults([]);
-    setVerification(
-      nextSession.manualVerificationRequired
-        ? 'Manual verification required.'
-        : 'No manual verification detected.'
-    );
-    setStatus(
-      `${nextSummary.fieldCount} fields found. ${nextSummary.fillableCount} safe fill candidates. ${postActionMessage('fields-analyzed')}`
-    );
   }
 
   async function fillApproved() {
-    if (!fieldSummary || fillResults.length > 0 || session?.status === 'filled') {
+    if (
+      pageActionBusy.current ||
+      fillBusy ||
+      !analysisAuthority.current ||
+      !fieldSummary ||
+      fillResults.length > 0 ||
+      session?.status === 'filled'
+    ) {
       setStatus('Analyze the current application fields before another fill attempt.');
       return;
     }
@@ -324,65 +357,90 @@ export function SidePanelApp() {
       return;
     }
 
-    const result = (await safeSendBackgroundMessage({
-      command: 'FILL_APPROVED_FIELDS',
-      payload: { pageUrl, preview: requestPreview }
-    })) as ExtensionCommandResult<FillApprovedFieldsResponse>;
-    if (!result.ok) {
-      // The page may have changed before the worker returned an error. A fill
-      // request is not safe to replay without fresh analysis and approval.
-      clearSessionBoundState();
-      setStatus(
-        (result.userMessage ?? 'The fill result could not be verified.') +
-          ' Inspect the form manually before analyzing it again.'
-      );
-      return;
-    }
+    const authority = analysisAuthority.current;
+    analysisAuthority.current = undefined; // Consume before awaiting: no duplicate dispatch.
+    pageActionBusy.current = true;
+    setFillBusy(true);
+    try {
+      const result = (await safeSendBackgroundMessage({
+        command: 'FILL_APPROVED_FIELDS',
+        payload: { pageUrl, ...authority, preview: requestPreview }
+      })) as ExtensionCommandResult<FillApprovedFieldsResponse>;
+      if (!result.ok) {
+        // The page may have changed before the worker returned an error. A fill
+        // request is not safe to replay without fresh analysis and approval.
+        clearSessionBoundState();
+        setStatus(
+          (result.userMessage ?? 'The fill result could not be verified.') +
+            ' Inspect the form manually before analyzing it again.'
+        );
+        return;
+      }
 
-    const response = result.data ?? result.response;
-    if (!response?.pageMatched || !isSamePageUrl(pageUrl, response.pageUrl)) {
-      clearSessionBoundState();
-      setStatus(
-        response?.userMessage ??
-          'The application page changed. Analyze fields again before filling.'
-      );
-      return;
-    }
-    if (response.verification.detected) {
-      setVerification('Manual verification required. Filling paused.');
-      setStatus('CAPTCHA or bot check detected. Finish it manually, then analyze fields again.');
-      await saveSession({ manualVerificationRequired: true, status: 'manual-verification' });
-      return;
-    }
+      const response = result.data ?? result.response;
+      if (
+        !response?.pageMatched ||
+        !isSamePageUrl(pageUrl, response.pageUrl) ||
+        result.documentId !== authority.documentId
+      ) {
+        clearSessionBoundState();
+        setStatus(
+          response?.userMessage ??
+            'The application page changed. Analyze fields again before filling.'
+        );
+        return;
+      }
+      if (response.verification.detected && response.results.length === 0) {
+        setVerification('Manual verification required. Filling paused.');
+        setStatus('CAPTCHA or bot check detected. Finish it manually, then analyze fields again.');
+        await saveSession({ manualVerificationRequired: true, status: 'manual-verification' });
+        return;
+      }
 
-    const results = response.results;
-    const nextPreview = requestPreview.map((item) => {
-      const fillResult = results.find(
-        (candidate) => candidate.selector === item.candidate.selector
+      const results = response.results;
+      const nextPreview = requestPreview.map((item) => {
+        const fillResult = results.find(
+          (candidate) => candidate.selector === item.candidate.selector
+        );
+        return fillResult
+          ? { ...item, status: fillResult.ok ? ('filled' as const) : ('failed' as const) }
+          : item;
+      });
+      const complete = isCompleteApprovedFill(nextPreview, results);
+      previewRef.current = nextPreview;
+      setPreview(nextPreview);
+      setFillResults(results);
+      const saved = await saveSession({
+        fieldPreview: nextPreview,
+        fillResults: results,
+        manualVerificationRequired: response.verification.detected,
+        status: response.verification.detected
+          ? 'manual-verification'
+          : complete
+            ? 'filled'
+            : 'draft'
+      });
+      if (!saved) return;
+      if (!complete) {
+        setFieldSummary(undefined);
+      }
+      if (response.verification.detected) {
+        setVerification('Manual verification required. Filling paused.');
+        setStatus(
+          'Manual verification appeared during filling. Inspect the saved results and the form before continuing.'
+        );
+        return;
+      }
+      const successfulCount = results.filter((fillResult) => fillResult.ok).length;
+      setStatus(
+        complete
+          ? postActionMessage('filled')
+          : `${successfulCount} approved fields filled and ${results.length - successfulCount} failed. Review failures and analyze fields again.`
       );
-      return fillResult
-        ? { ...item, status: fillResult.ok ? ('filled' as const) : ('failed' as const) }
-        : item;
-    });
-    const complete = isCompleteApprovedFill(nextPreview, results);
-    previewRef.current = nextPreview;
-    setPreview(nextPreview);
-    setFillResults(results);
-    const saved = await saveSession({
-      fieldPreview: nextPreview,
-      fillResults: results,
-      status: complete ? 'filled' : 'draft'
-    });
-    if (!saved) return;
-    if (!complete) {
-      setFieldSummary(undefined);
+    } finally {
+      pageActionBusy.current = false;
+      setFillBusy(false);
     }
-    const successfulCount = results.filter((fillResult) => fillResult.ok).length;
-    setStatus(
-      complete
-        ? postActionMessage('filled')
-        : `${successfulCount} approved fields filled and ${results.length - successfulCount} failed. Review failures and analyze fields again.`
-    );
   }
 
   async function useCurrentPage() {
@@ -516,6 +574,7 @@ export function SidePanelApp() {
   }
 
   function clearSessionBoundState(clearJob = false) {
+    analysisAuthority.current = undefined;
     setSession(undefined);
     previewRef.current = [];
     setPreview([]);
@@ -944,7 +1003,12 @@ export function SidePanelApp() {
     if (stepId === 'fill') {
       return {
         label: 'Fill Approved',
-        enabled: !pageBlocked && previewInteractive && preview.some((item) => item.approved),
+        enabled:
+          !pageBlocked &&
+          !fillBusy &&
+          Boolean(analysisAuthority.current) &&
+          previewInteractive &&
+          preview.some((item) => item.approved),
         run: fillApproved
       };
     }
@@ -1009,7 +1073,13 @@ export function SidePanelApp() {
     if (workflow.currentStepId === 'fill') {
       return (
         <button
-          disabled={blockedPage || !previewInteractive || !preview.some((item) => item.approved)}
+          disabled={
+            blockedPage ||
+            fillBusy ||
+            !analysisAuthority.current ||
+            !previewInteractive ||
+            !preview.some((item) => item.approved)
+          }
           onClick={fillApproved}
         >
           Fill Approved

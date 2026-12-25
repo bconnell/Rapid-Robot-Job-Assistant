@@ -70,12 +70,23 @@ describe('recursive target binding and record validation', () => {
   it('accepts only bounded page-bound fill requests with unique selectors', () => {
     const request = readFillApprovedFieldsRequest({
       pageUrl: 'https://jobs.example.test/apply/123',
+      documentId: 'document-a',
+      analysisId: 'analysis-a',
       preview: [preview()]
     });
     expect(request?.pageUrl).toBe('https://jobs.example.test/apply/123');
+    expect(request?.documentId).toBe('document-a');
     expect(
       readFillApprovedFieldsRequest({
         pageUrl: 'https://jobs.example.test/apply/123',
+        preview: [preview()]
+      })
+    ).toBeUndefined();
+    expect(
+      readFillApprovedFieldsRequest({
+        pageUrl: 'https://jobs.example.test/apply/123',
+        documentId: 'document-a',
+        analysisId: 'analysis-a',
         preview: [preview(), preview()]
       })
     ).toBeUndefined();

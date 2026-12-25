@@ -7,9 +7,11 @@ describe('fresh browser page authority', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('accepts a current top-frame grant without relying on a saved ping', async () => {
-    const executeScript = vi.fn().mockResolvedValue([{ frameId: 0, result: url }]);
+    const executeScript = vi
+      .fn()
+      .mockResolvedValue([{ frameId: 0, documentId: 'document-a', result: url }]);
     vi.stubGlobal('chrome', { scripting: { executeScript } });
-    expect(await verifyBrowserPageAccess(2, url)).toEqual({ ok: true });
+    expect(await verifyBrowserPageAccess(2, url)).toEqual({ ok: true, documentId: 'document-a' });
     expect(executeScript).toHaveBeenCalledWith({
       target: { tabId: 2, frameIds: [0] },
       func: expect.any(Function)
@@ -35,6 +37,22 @@ describe('fresh browser page authority', () => {
     const changed = { ok: false, reason: 'tab-changed' };
     expect(await verifyBrowserPageAccess(2, url)).toMatchObject(changed);
     expect(await verifyBrowserPageAccess(2, url)).toMatchObject(changed);
+  });
+
+  it('rejects replacement documents even at an identical URL and refuses missing identity', async () => {
+    const executeScript = vi
+      .fn()
+      .mockResolvedValueOnce([{ frameId: 0, documentId: 'document-b', result: url }])
+      .mockResolvedValueOnce([{ frameId: 0, result: url }]);
+    vi.stubGlobal('chrome', { scripting: { executeScript } });
+    expect(await verifyBrowserPageAccess(2, url, 'document-a')).toMatchObject({
+      ok: false,
+      reason: 'tab-changed'
+    });
+    expect(await verifyBrowserPageAccess(2, url)).toMatchObject({
+      ok: false,
+      reason: 'tab-changed'
+    });
   });
 
   it('never executes a probe for a restricted or credential-bearing URL', async () => {

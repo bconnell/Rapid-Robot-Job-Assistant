@@ -278,13 +278,20 @@ function bindPanelEvents(
       state.preview = updatePreviewStatusesFromResults(state.preview, state.fillResults);
       const succeeded = state.fillResults.filter((result) => result.ok).length;
       const failed = state.fillResults.length - succeeded;
+      state.manualVerificationRequired = detectCaptchaAndBotCheck(document).detected;
       const complete = isCompleteApprovedFill(state.preview, state.fillResults);
 
       state.status = complete
         ? `All ${succeeded} approved fields were filled. Review the page manually before submitting.`
         : `${succeeded} approved fields filled and ${failed} failed. Review failures and analyze fields again before retrying.`;
+      if (state.manualVerificationRequired)
+        state.status += ' Manual verification required. Inspect the form before continuing.';
       const saved = await persistApplicationSession(state, {
-        status: complete ? 'filled' : 'draft'
+        status: state.manualVerificationRequired
+          ? 'manual-verification'
+          : complete
+            ? 'filled'
+            : 'draft'
       });
       if (!saved) {
         state.status += ' The fill result was not saved locally.';
