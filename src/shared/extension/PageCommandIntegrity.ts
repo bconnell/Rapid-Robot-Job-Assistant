@@ -2,6 +2,8 @@ import type { FieldMappingKind, FillPreviewItem, FillResult } from '../models/Fi
 
 export interface FillApprovedFieldsRequest {
   pageUrl: string;
+  documentId: string;
+  analysisId: string;
   preview: FillPreviewItem[];
 }
 
@@ -186,13 +188,31 @@ function normalizeJobSourceUrl(value: string): string | undefined {
   return url.href;
 }
 
+export function isValidPageIdentity(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(value);
+}
+
 export function readFillApprovedFieldsRequest(
   value: unknown
 ): FillApprovedFieldsRequest | undefined {
   if (!isRecord(value)) return undefined;
   const pageUrl = typeof value.pageUrl === 'string' ? normalizePageUrl(value.pageUrl) : undefined;
-  if (!pageUrl || !isValidFillPreviewArray(value.preview)) return undefined;
-  return { pageUrl, preview: value.preview };
+  if (
+    !pageUrl ||
+    !isValidPageIdentity(value.documentId) ||
+    !isValidPageIdentity(value.analysisId) ||
+    !isValidFillPreviewArray(value.preview) ||
+    Object.keys(value).some(
+      (key) => !['pageUrl', 'documentId', 'analysisId', 'preview'].includes(key)
+    )
+  )
+    return undefined;
+  return {
+    pageUrl,
+    documentId: value.documentId,
+    analysisId: value.analysisId,
+    preview: value.preview
+  };
 }
 
 /**

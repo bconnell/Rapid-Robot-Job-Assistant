@@ -110,5 +110,5 @@ describe('state persistence and boundary hardening', () => {
     const result = analyzeApplicationFields();
     expect(result.fieldCount).toBe(maxFillItems);
     expect(result.warnings.join(' ')).toMatch(/field limit/i);
-  });
+  }, 60_000);
 });

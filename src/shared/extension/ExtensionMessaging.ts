@@ -4,6 +4,7 @@ export type BackgroundCommand =
   | 'OPEN_SIDE_PANEL'
   | 'OPEN_WORKSPACE_TAB'
   | 'OPEN_OPTIONS'
+  | 'CHECK_CURRENT_PAGE_ACCESS'
   | 'GET_ACTIVE_PROFILE'
   | 'SAVE_ANALYZED_JOB'
   | 'SAVE_APPLICATION_SESSION'
@@ -30,6 +31,7 @@ export interface ExtensionCommandResult<T = unknown> {
   needsPermission?: boolean;
   originPattern?: string;
   tabUrl?: string;
+  documentId?: string;
   reason?: string;
 }
 

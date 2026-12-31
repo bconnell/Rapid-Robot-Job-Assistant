@@ -4,7 +4,7 @@ Rapid Robot Job Assistant is built for Chromium browsers in this version.
 
 ## Chrome
 
-Chrome is the primary tested target. The in-page assistant is the recommended live workflow. The side panel may be used as an optional surface when available.
+Chrome is the primary tested target. Current page authorization requires Chromium document identity support (Chrome 106 or later); unavailable identity fails closed. The in-page assistant is the recommended live workflow. The side panel may be used as an optional surface when available.
 
 ## Brave
 

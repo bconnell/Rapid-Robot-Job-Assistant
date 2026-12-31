@@ -1,5 +1,6 @@
 import type { FillPreviewItem, FillResult } from '../shared/models/FieldMapping';
 import type { FormFieldCandidate } from '../shared/models/FormFieldCandidate';
+import { detectCaptchaAndBotCheck } from '../shared/security/CaptchaAndBotCheckRules';
 import { normalizeWhitespace } from '../shared/utils/Validation';
 import { detectCurrentFormFieldCandidate } from './formDetector';
 
@@ -10,10 +11,39 @@ export function fillApprovedFields(
   const approved = preview.filter((item) => item.approved);
   if (!approved.length) return [];
 
-  return approved.map((item) => fillField(item, doc));
+  const initialUrl = doc.location.href;
+  const observer = doc.defaultView?.MutationObserver
+    ? new doc.defaultView.MutationObserver(() => undefined)
+    : undefined;
+  observer?.observe(doc, { subtree: true, childList: true, attributes: true, characterData: true });
+  let stopped: string | undefined;
+  let first = true;
+  const check = (): string | undefined => {
+    if (stopped) return stopped;
+    if (doc.location.href !== initialUrl)
+      stopped = 'Page changed during filling. Inspect the page manually.';
+    if (!stopped && (first || !observer || observer.takeRecords().length > 0)) {
+      if (detectCaptchaAndBotCheck(doc).detected)
+        stopped = 'Manual verification appeared. Inspect the page before continuing.';
+    }
+    first = false;
+    return stopped;
+  };
+  try {
+    return approved.map((item) => {
+      const blocked = check();
+      return blocked ? fail(item, blocked) : fillField(item, doc, check);
+    });
+  } finally {
+    observer?.disconnect();
+  }
 }
 
-function fillField(item: FillPreviewItem, doc: Document): FillResult {
+function fillField(
+  item: FillPreviewItem,
+  doc: Document,
+  check: () => string | undefined
+): FillResult {
   if (!item.approved || item.rejected) return fail(item, 'Field is not currently approved.');
   if (!item.fillable) return fail(item, 'Field is not eligible for reviewed filling.');
   if (item.sensitive) return fail(item, 'Sensitive fields require manual entry.');
@@ -56,7 +86,7 @@ function fillField(item: FillPreviewItem, doc: Document): FillResult {
     return fillRadioGroup(item, doc);
   }
   if (isInput(element) && element.type === 'checkbox') {
-    return fillCheckbox(item, doc);
+    return fillCheckbox(item, doc, check);
   }
   if (!isInput(element) && !isTextArea(element)) {
     return fail(item, 'Unsupported field type.');
@@ -100,7 +130,11 @@ function fillRadioGroup(item: FillPreviewItem, doc: Document): FillResult {
     : fail(item, 'The page rejected the approved radio option.');
 }
 
-function fillCheckbox(item: FillPreviewItem, doc: Document): FillResult {
+function fillCheckbox(
+  item: FillPreviewItem,
+  doc: Document,
+  check: () => string | undefined
+): FillResult {
   const boxes = getGroupedInputs(item, doc, 'checkbox').filter(isEditableChoice);
   const values = splitRequestedValues(item.value ?? '');
   if (!boxes.length) return fail(item, 'No editable checkbox options were found.');
@@ -125,6 +159,14 @@ function fillCheckbox(item: FillPreviewItem, doc: Document): FillResult {
   for (const box of boxes) {
     const checked = matched.has(box);
     if (box.checked !== checked) {
+      const blocked = check();
+      if (blocked) return fail(item, blocked + ' The checkbox group may be partially filled.');
+      if (
+        !box.isConnected ||
+        !isEditableChoice(box) ||
+        !matchesCurrentCandidate(item.candidate, doc)
+      )
+        return fail(item, 'Checkbox group changed during filling. Inspect it manually.');
       setNativeProperty(box, 'checked', checked);
       dispatchFieldEvents(box);
     }

@@ -21,6 +21,7 @@ import {
   canAccessSessionPageFromSender,
   canSaveJobFromSender,
   isSamePageUrl,
+  isValidPageIdentity,
   isVerifiedFillResponse,
   isValidFillPreviewArray,
   isValidFillResultArray,
@@ -45,6 +46,7 @@ import {
   preflightTab,
   type TabCapabilityResult
 } from '../shared/extension/TabPermissions';
+import { verifyBrowserPageAccess } from '../shared/extension/BrowserPageAccess';
 import { Logger } from '../shared/utils/Logger';
 import {
   isValidApplicationSessionRecord,
@@ -80,6 +82,46 @@ async function handleMessage(
   message: BackgroundMessage,
   sender: chrome.runtime.MessageSender
 ): Promise<ExtensionCommandResult> {
+  if (message.command === 'CHECK_CURRENT_PAGE_ACCESS') {
+    const pageUrl = typeof message.payload === 'string' ? message.payload : '';
+    if (
+      !sender.tab ||
+      typeof sender.tab.id !== 'number' ||
+      sender.frameId !== 0 ||
+      !sender.url ||
+      !isValidPageIdentity(sender.documentId) ||
+      !isSamePageUrl(pageUrl, sender.url)
+    ) {
+      return { ok: false, userMessage: 'The originating page is not available for analysis.' };
+    }
+    return verifyBrowserPageAccess(sender.tab.id, pageUrl, sender.documentId);
+  }
+
+  // Profile and session operations originating from a web content script
+  // must not rely on an old grant. Extension-owned views use their own storage scope.
+  if (
+    sender.tab &&
+    !sender.url?.startsWith(chrome.runtime.getURL('')) &&
+    [
+      'GET_ACTIVE_PROFILE',
+      'GET_RECENT_SESSION_FOR_PAGE',
+      'SAVE_ANALYZED_JOB',
+      'SAVE_APPLICATION_SESSION',
+      'SAVE_APPLICATION_NOTES'
+    ].includes(message.command)
+  ) {
+    if (
+      typeof sender.tab.id !== 'number' ||
+      sender.frameId !== 0 ||
+      !sender.url ||
+      !isValidPageIdentity(sender.documentId)
+    ) {
+      return { ok: false, userMessage: 'The originating page is not available.' };
+    }
+    const access = await verifyBrowserPageAccess(sender.tab.id, sender.url, sender.documentId);
+    if (!access.ok) return access;
+  }
+
   if (message.command === 'OPEN_ASSISTANT') {
     const result = await openAssistant();
     return {
@@ -453,6 +495,14 @@ async function sendToActiveContent(
   const initialTab = { id: capability.tabId, url: capability.url };
   const ready = await ensureContentScriptReady(capability);
   if (!ready.ok) return ready;
+  const documentId = ready.documentId;
+  if (!isValidPageIdentity(documentId) || (fillRequest && fillRequest.documentId !== documentId)) {
+    return {
+      ok: false,
+      userMessage: 'The browser document changed. Analyze fields again before continuing.',
+      reason: 'tab-changed'
+    };
+  }
 
   const currentTarget = await getTabSnapshot(capability.tabId);
   if (didTabChange(initialTab, currentTarget)) {
@@ -466,11 +516,38 @@ async function sendToActiveContent(
     };
   }
 
+  const access = await verifyBrowserPageAccess(capability.tabId, capability.url ?? '', documentId);
+  if (!access.ok) return access;
+
   try {
-    const response = await chrome.tabs.sendMessage(capability.tabId, {
-      command,
-      payload: fillRequest ?? payload
-    });
+    const response = await chrome.tabs.sendMessage(
+      capability.tabId,
+      {
+        command,
+        payload: fillRequest ?? payload
+      },
+      { documentId }
+    );
+    if (isRecord(response) && response.ok === false) {
+      return {
+        ok: false,
+        userMessage:
+          typeof response.userMessage === 'string'
+            ? response.userMessage
+            : 'Page authority could not be verified. Analyze again.',
+        reason: 'content-message-failed'
+      };
+    }
+    const after = await verifyBrowserPageAccess(capability.tabId, capability.url ?? '', documentId);
+    if (!after.ok) {
+      return {
+        ...after,
+        userMessage:
+          command === 'FILL_APPROVED_FIELDS'
+            ? 'The browser document or permission changed during filling. Inspect the form manually before another attempt.'
+            : 'The browser document or permission changed during analysis. Analyze again.'
+      };
+    }
     if (response === undefined) {
       return {
         ok: false,
@@ -538,6 +615,7 @@ async function sendToActiveContent(
           ? 'Assistant opened on this page.'
           : 'Command completed.',
       tabUrl: capability.url,
+      documentId,
       originPattern: capability.originPattern,
       reason: command === 'OPEN_IN_PAGE_ASSISTANT' ? 'in-page-assistant-opened' : 'completed'
     };
@@ -625,12 +703,17 @@ async function ensureContentScriptReady(
 ): Promise<ExtensionCommandResult> {
   if (!capability.tabId) return commandFailureFromCapability(capability);
   const tabId = capability.tabId;
+  const access = await verifyBrowserPageAccess(tabId, capability.url ?? '');
+  if (!access.ok) return access;
+  const documentId = access.documentId;
+  if (!isValidPageIdentity(documentId))
+    return { ok: false, userMessage: 'Browser document identity unavailable.' };
 
   const initialTab = { id: tabId, url: capability.url };
-  const existingPing = await pingContentScript(tabId);
+  const existingPing = await pingContentScript(tabId, documentId);
   if (existingPing?.ok) {
     if (capability.url && isSamePageUrl(existingPing.url, capability.url)) {
-      return { ok: true, data: existingPing };
+      return { ok: true, data: existingPing, documentId };
     }
     return {
       ok: false,
@@ -644,7 +727,7 @@ async function ensureContentScriptReady(
 
   try {
     await chrome.scripting.executeScript({
-      target: { tabId },
+      target: { tabId, documentIds: [documentId] },
       files: ['content/pageAnalyzer.js']
     });
   } catch (error) {
@@ -675,10 +758,14 @@ async function ensureContentScriptReady(
     };
   }
 
-  const readyPing = await waitForContentReadiness(() => pingContentScript(tabId), 5, 75);
+  const readyPing = await waitForContentReadiness(
+    () => pingContentScript(tabId, documentId),
+    5,
+    75
+  );
   if (readyPing?.ok) {
     if (capability.url && isSamePageUrl(readyPing.url, capability.url)) {
-      return { ok: true, data: readyPing };
+      return { ok: true, data: readyPing, documentId };
     }
     return {
       ok: false,
@@ -700,11 +787,18 @@ async function ensureContentScriptReady(
   };
 }
 
-async function pingContentScript(tabId: number): Promise<ContentPingResponse | undefined> {
+async function pingContentScript(
+  tabId: number,
+  documentId: string
+): Promise<ContentPingResponse | undefined> {
   try {
-    const response = (await chrome.tabs.sendMessage(tabId, {
-      command: 'PING_CONTENT_SCRIPT'
-    })) as ContentPingResponse;
+    const response = (await chrome.tabs.sendMessage(
+      tabId,
+      {
+        command: 'PING_CONTENT_SCRIPT'
+      },
+      { documentId }
+    )) as ContentPingResponse;
     return response?.ok && response.ready ? response : undefined;
   } catch {
     return undefined;

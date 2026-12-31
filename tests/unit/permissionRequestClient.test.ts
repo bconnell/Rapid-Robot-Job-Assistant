@@ -55,4 +55,26 @@ describe('requestCurrentSitePermissionFromUi', () => {
     expect(result.granted).toBe(false);
     expect(result.userMessage).toContain('could not complete');
   });
+
+  it('rejects altered or wildcard origin patterns without asking the browser', async () => {
+    const request = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal('chrome', { permissions: { request } });
+    const status = preflightTab({ id: 1, url: 'https://company.example.com/careers/123' }, false);
+
+    for (const originPattern of ['https://*/*', 'https://other.example.com/*']) {
+      const result = await requestCurrentSitePermissionFromUi({ ...status, originPattern });
+      expect(result.granted).toBe(false);
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('does not request access to a URL containing credentials', async () => {
+    const request = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal('chrome', { permissions: { request } });
+    const status = preflightTab({ id: 1, url: 'https://user:secret@example.test/apply' }, false);
+
+    const result = await requestCurrentSitePermissionFromUi(status);
+    expect(result.granted).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+  });
 });
